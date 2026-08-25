@@ -1,0 +1,48 @@
+{
+  "name": "pengu-launcher",
+  "version": "2.0.0",
+  "description": "Pengu Launcher - PengusCraft resmi launcher'i",
+  "main": "launcher.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win"
+  },
+  "author": "PengusCraft",
+  "license": "MIT",
+  "dependencies": {
+    "@xhayper/discord-rpc": "^1.3.4",
+    "minecraft-launcher-core": "^3.18.1",
+    "msmc": "^4.1.0",
+    "socket.io-client": "^4.8.3"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "xyz.penguscraft.launcher",
+    "productName": "Pengu Launcher",
+    "copyright": "Copyright © 2026 PengusCraft",
+    "files": [
+      "launcher.js"
+    ],
+    "extraResources": [
+      {
+        "from": "assets/packs",
+        "to": "packs"
+      },
+      {
+        "from": "assets/mods",
+        "to": "mods"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "artifactName": "Pengu-Launcher-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}
