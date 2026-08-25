@@ -44,17 +44,54 @@ jobs:
           name: unsigned
           path: unsigned.zip
 
-      - name: SignPath ile imzala
-        uses: signpath/github-action-submit-signing-request@v1
-        id: sign
-        with:
-          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
-          organization-id: '${{ env.SIGNPATH_ORG_ID }}'
-          project-slug: '${{ env.SIGNPATH_PROJECT_SLUG }}'
-          signing-policy-slug: '${{ env.SIGNPATH_POLICY_SLUG }}'
-          github-artifact-id: '${{ steps.unsigned-artifact.outputs.artifact-id }}'
-          wait-for-completion: true
-          output-artifact-directory: 'signed'
+      - name: SignPath ile imzala (dogrudan REST API)
+        # signpath/github-action-submit-signing-request@v1 GitHub Actions
+        # baglayicisi (githubactions.connectors.signpath.io) kararsiz oldugu
+        # (surekli 503) icin SignPath REST API'sine dogrudan istek atiyoruz.
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $orgId = '${{ env.SIGNPATH_ORG_ID }}'
+          $headers = @{ Authorization = "Bearer $env:SIGNPATH_API_TOKEN" }
+
+          Add-Type -AssemblyName System.Net.Http
+          $client = New-Object System.Net.Http.HttpClient
+          $client.Timeout = [TimeSpan]::FromMinutes(5)
+          $client.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", $env:SIGNPATH_API_TOKEN)
+
+          $content = New-Object System.Net.Http.MultipartFormDataContent
+          $content.Add((New-Object System.Net.Http.StringContent('${{ env.SIGNPATH_PROJECT_SLUG }}')), "projectSlug")
+          $content.Add((New-Object System.Net.Http.StringContent("initial")), "artifactConfigurationSlug")
+          $content.Add((New-Object System.Net.Http.StringContent('${{ env.SIGNPATH_POLICY_SLUG }}')), "signingPolicySlug")
+          $content.Add((New-Object System.Net.Http.StringContent("GitHub Actions run ${{ github.run_id }}")), "description")
+
+          $fs = [System.IO.File]::OpenRead("unsigned.zip")
+          $fileContent = New-Object System.Net.Http.StreamContent($fs)
+          $fileContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("application/zip")
+          $content.Add($fileContent, "artifact", "unsigned.zip")
+
+          $resp = $client.PostAsync("https://app.signpath.io/API/v1/$orgId/SigningRequests/SubmitWithArtifact", $content).GetAwaiter().GetResult()
+          $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+          $fs.Close()
+          if (-not $resp.IsSuccessStatusCode) { Write-Error "Imza istegi gonderilemedi: $($resp.StatusCode) $body" }
+          $reqObj = $body | ConvertFrom-Json
+          $reqId = $reqObj.signingRequestId
+          Write-Output "Signing request ID: $reqId"
+
+          $final = $null
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 10
+            $r = Invoke-RestMethod -Uri "https://app.signpath.io/API/v1/$orgId/SigningRequests/$reqId" -Headers $headers
+            Write-Output "status=$($r.status) workflowStatus=$($r.workflowStatus)"
+            if ($r.isFinalStatus) { $final = $r; break }
+          }
+          if (-not $final) { Write-Error "Imzalama zaman asimina ugradi" }
+          if ($final.status -ne 'Completed') { Write-Error "Imzalama basarisiz: $($final.status)" }
+
+          New-Item -ItemType Directory -Force -Path signed | Out-Null
+          Invoke-WebRequest -Uri "https://app.signpath.io/API/v1/$orgId/SigningRequests/$reqId/SignedArtifact" -Headers $headers -OutFile "signed\signed.zip"
 
       - name: Imzali dosyayi yayinla
         uses: actions/upload-artifact@v4
