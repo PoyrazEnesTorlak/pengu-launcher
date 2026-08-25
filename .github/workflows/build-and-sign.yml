@@ -32,7 +32,7 @@ jobs:
           node-version: 22
 
       - run: npm ci
-      - run: npm run build
+      - run: npm run build -- --publish=never
 
       - name: Imzasiz exe'yi arsivle
         run: Compress-Archive -Path "dist\win-unpacked\*" -DestinationPath "unsigned.zip"
