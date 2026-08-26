@@ -1391,6 +1391,7 @@ if (process.type === 'renderer') {
   let fActivePeer = null;       // sohbet panelinde acik olan kisi
   const fMsgCache = new Map();  // username -> [{from,to,body,createdAt}]
   let fCall = null;             // { peer, pc, localStream, state, iceQueue, offerSdp }
+  let fReadyPromise = null;     // arkadaslar sunucusuna baglanti kurulurken cozulen/reddedilen promise
 
   function fSetAddStatus(msg, isErr) {
     const el = $('friendAddStatus');
@@ -1411,6 +1412,15 @@ if (process.type === 'renderer') {
 
   async function fSendFriendRequest(name) {
     if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) return fSetAddStatus('Geçersiz kullanıcı adı.', true);
+    if (!fSocket && fReadyPromise) {
+      fSetAddStatus('Arkadaşlar sunucusuna bağlanıyor...');
+      try {
+        await Promise.race([
+          fReadyPromise,
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))
+        ]);
+      } catch { /* asagidaki fSocket kontrolu zaten uygun hatayi gosterecek */ }
+    }
     if (!fSocket) return fSetAddStatus('Arkadaşlar sunucusuna bağlı değilsin.', true);
     try {
       const r = await fApi('/friends/request', { method: 'POST', body: JSON.stringify({ toUsername: name }) });
@@ -1447,6 +1457,9 @@ if (process.type === 'renderer') {
     if (fSocket || !fMe) return;
     if (!/^https?:\/\//i.test(FRIENDS_URL)) return; // sunucu adresi ayarlanmamis, sessizce devre disi
 
+    let resolveReady, rejectReady;
+    fReadyPromise = new Promise((res, rej) => { resolveReady = res; rejectReady = rej; });
+
     if (!settings.friendsSecret) {
       settings = await ipcRenderer.invoke('settings:save', { friendsSecret: window.crypto.randomUUID() });
     }
@@ -1458,11 +1471,12 @@ if (process.type === 'renderer') {
         body: JSON.stringify({ username: fMe, secret: settings.friendsSecret })
       });
       const data = await res.json();
-      if (!res.ok) { fSetAddStatus(`Arkadaşlar: ${data.hata || 'giriş başarısız'}`, true); return; }
+      if (!res.ok) { fSetAddStatus(`Arkadaşlar: ${data.hata || 'giriş başarısız'}`, true); rejectReady(new Error('login-failed')); return; }
       token = data.token;
       fIsAdmin = !!data.isAdmin;
     } catch {
       fSetAddStatus('Arkadaşlar sunucusuna ulaşılamıyor.', true);
+      rejectReady(new Error('login-unreachable'));
       return;
     }
     fToken = token;
@@ -1471,7 +1485,8 @@ if (process.type === 'renderer') {
     const { io } = require('socket.io-client');
     fSocket = io(FRIENDS_URL, { auth: { token: fToken }, transports: ['websocket', 'polling'] });
 
-    fSocket.on('connect', () => { fRefreshFriends(); fRefreshRequests(); });
+    fSocket.on('connect', () => { resolveReady(); fRefreshFriends(); fRefreshRequests(); });
+    fSocket.on('connect_error', (err) => { rejectReady(err); });
     fSocket.on('presence', ({ username: u, online }) => {
       const f = fFriends.find((x) => x.username === u);
       if (f) { f.online = online; fRenderFriendList(); }
