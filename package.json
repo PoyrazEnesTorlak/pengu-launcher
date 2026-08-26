@@ -34,6 +34,10 @@
       {
         "from": "assets/mods",
         "to": "mods"
+      },
+      {
+        "from": "assets/sounds",
+        "to": "sounds"
       }
     ],
     "win": {

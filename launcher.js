@@ -321,6 +321,15 @@ if (process.type === 'renderer') {
           <label class="check"><input type="checkbox" id="keepOpen" /> <span>Oyun açılınca launcher açık kalsın</span></label>
           <label class="check"><input type="checkbox" id="rememberSet" /> <span>Beni hatırla</span></label>
           <button id="btnOpenGame" class="btn small ghost">Oyun klasörünü aç</button>
+
+          <label style="margin-top:14px">Arama Zil Sesi</label>
+          <div class="hint" style="margin-top:0">Gelen arama geldiğinde çalacak ses dosyası.</div>
+          <div class="status" id="ringtoneStatus"></div>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <button id="btnRingtonePick" class="btn small ghost">Ses dosyası seç</button>
+            <button id="btnRingtoneReset" class="btn small ghost">Varsayılana döndür</button>
+            <button id="btnRingtoneTest" class="btn small ghost">Test et</button>
+          </div>
         </div>
       </section>
 
@@ -434,6 +443,7 @@ if (process.type === 'renderer') {
       </div>
       <audio id="callRemoteAudio" autoplay></audio>
     </div>
+    <audio id="ringtoneAudio" loop></audio>
     <div class="call-toast hidden" id="callToast">
       <div id="callToastText">Gelen arama...</div>
       <div class="call-toast-actions">
@@ -443,36 +453,34 @@ if (process.type === 'renderer') {
     </div>
   </div>`;
 
-  /* Zil sesi: kucuk, tatli bir uc-nota melodisi, disaridan dosya cekmeden
-     WebAudio ile anlik uretiliyor (offline calisir, ek kaynak indirmez). */
-  let ringAudioCtx = null;
-  let ringInterval = null;
-  function ringtoneStart() {
-    if (ringInterval) return;
-    ringAudioCtx = ringAudioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    const playChime = () => {
-      if (ringAudioCtx.state === 'suspended') ringAudioCtx.resume();
-      const notes = [880, 1108.73, 1318.51];
-      const t0 = ringAudioCtx.currentTime;
-      notes.forEach((freq, i) => {
-        const osc = ringAudioCtx.createOscillator();
-        const gain = ringAudioCtx.createGain();
-        osc.type = 'sine';
-        osc.frequency.value = freq;
-        const start = t0 + i * 0.13;
-        gain.gain.setValueAtTime(0, start);
-        gain.gain.linearRampToValueAtTime(0.11, start + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.32);
-        osc.connect(gain).connect(ringAudioCtx.destination);
-        osc.start(start);
-        osc.stop(start + 0.34);
-      });
-    };
-    playChime();
-    ringInterval = setInterval(playChime, 1800);
+  /* Zil sesi: ayarlardan secilen ozel dosya varsa o, yoksa launcher ile
+     gelen varsayilan mp3 calinir (bkz. assets/sounds/ringtone-default.mp3). */
+  let ringtoneUrlCache = null;
+  async function ringtoneStart() {
+    const el = $('ringtoneAudio');
+    if (!el) return;
+    try {
+      if (!ringtoneUrlCache) ringtoneUrlCache = await ipcRenderer.invoke('ringtone:currentUrl');
+      if (el.src !== ringtoneUrlCache) el.src = ringtoneUrlCache;
+      el.currentTime = 0;
+      await el.play();
+    } catch (err) { log(`Zil sesi çalınamadı: ${err.message}`); }
   }
   function ringtoneStop() {
-    if (ringInterval) { clearInterval(ringInterval); ringInterval = null; }
+    const el = $('ringtoneAudio');
+    if (!el) return;
+    el.pause();
+    el.currentTime = 0;
+  }
+  /* Ayarlardan zil sesi degistirildiginde onbellegi temizler ki bir
+     sonraki aramada yeni dosya kullanilsin. */
+  function ringtoneInvalidateCache() { ringtoneUrlCache = null; }
+  function updateRingtoneStatus() {
+    const el = $('ringtoneStatus');
+    if (!el) return;
+    el.textContent = settings.ringtonePath
+      ? `Seçili: ${settings.ringtonePath.split(/[\\/]/).pop()}`
+      : 'Varsayılan ses kullanılıyor.';
   }
 
   /* -------------------------------------------------- animasyonlu arka plan */
@@ -889,6 +897,7 @@ if (process.type === 'renderer') {
     $('maxMem').value = settings.maxMemory;
     $('keepOpen').checked = !!settings.keepOpen;
     $('rememberSet').checked = !!settings.remember;
+    updateRingtoneStatus();
     renderAccount();
     refreshServerStatus();
     friendsStart(fIdentity());
@@ -1031,6 +1040,24 @@ if (process.type === 'renderer') {
     $('btnCallReject').onclick = fRejectCall;
 
     $('btnOpenGame').onclick = () => ipcRenderer.invoke('open:gameDir');
+
+    $('btnRingtonePick').onclick = async () => {
+      const r = await ipcRenderer.invoke('ringtone:pick');
+      if (r.iptal) return;
+      if (!r.ok) return;
+      settings = await ipcRenderer.invoke('settings:save', { ringtonePath: r.path });
+      ringtoneInvalidateCache();
+      updateRingtoneStatus();
+    };
+    $('btnRingtoneReset').onclick = async () => {
+      settings = await ipcRenderer.invoke('settings:save', { ringtonePath: null });
+      ringtoneInvalidateCache();
+      updateRingtoneStatus();
+    };
+    $('btnRingtoneTest').onclick = async () => {
+      await ringtoneStart();
+      setTimeout(ringtoneStop, 2500);
+    };
 
     $('btnPlay').onclick = async () => {
       $('btnPlay').disabled = true;
@@ -1970,6 +1997,7 @@ if (process.type === 'renderer') {
  * ========================================================================== */
 const { app, BrowserWindow, ipcMain, shell, dialog, safeStorage, session, Tray, Menu } = require('electron');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const net = require('net');
@@ -2003,6 +2031,9 @@ const DEFAULTS = {
   maxMemory: CONFIG.memory.max,
   keepOpen: false,
   remember: false,
+  // Gelen arama zil sesi icin ozel dosya yolu. null ise varsayilan
+  // (assets/sounds/ringtone-default.mp3) kullanilir.
+  ringtonePath: null,
   // Arkadaslik sunucusuna kimlik kanitlamak icin kullanilan, cihaza ozel
   // rastgele sir. Bir kullanici adini ilk kim bu sirla kaydettirirse o
   // isim ona ait olur (bkz. friends-server/README.md).
@@ -2103,8 +2134,9 @@ body{
 }
 .remember input:checked,.check input:checked{background:var(--blue);border-color:var(--blue)}
 .remember input:checked::after,.check input:checked::after{
-  content:'';position:absolute;left:5px;top:1.5px;width:4px;height:9px;
-  border:solid #fff;border-width:0 2px 2px 0;transform:rotate(42deg)
+  content:'';position:absolute;left:50%;top:47%;width:4px;height:9px;
+  border:solid #fff;border-width:0 2px 2px 0;
+  transform:translate(-50%,-50%) rotate(45deg)
 }
 .remember:hover{color:var(--txt)}
 .divider{position:relative;margin:18px 0 14px;font-size:11px;color:var(--dim)}
@@ -2638,6 +2670,23 @@ ipcMain.handle('skin:pick', async () => {
   }
 });
 
+/* Gelen arama zil sesi: kullanici ozel bir dosya secmediyse bundle icindeki
+   varsayilan mp3 kullanilir. */
+ipcMain.handle('ringtone:currentUrl', () => {
+  const secili = settings.ringtonePath;
+  if (secili && fs.existsSync(secili)) return pathToFileURL(secili).href;
+  return pathToFileURL(DEFAULT_RINGTONE_PATH).href;
+});
+ipcMain.handle('ringtone:pick', async () => {
+  const sec = await dialog.showOpenDialog(win, {
+    title: 'Zil sesi seç',
+    filters: [{ name: 'Ses dosyası', extensions: ['mp3', 'wav', 'ogg'] }],
+    properties: ['openFile']
+  });
+  if (sec.canceled || !sec.filePaths.length) return { iptal: true };
+  return { ok: true, path: sec.filePaths[0], name: path.basename(sec.filePaths[0]) };
+});
+
 ipcMain.handle('skin:current', async () => {
   if (!fs.existsSync(SKIN_DOSYA)) return null;
   try {
@@ -2829,6 +2878,10 @@ const PACKS_SRC = app.isPackaged
 const MODS_SRC = app.isPackaged
   ? path.join(process.resourcesPath, 'mods')
   : path.join(__dirname, 'assets', 'mods');
+const SOUNDS_SRC = app.isPackaged
+  ? path.join(process.resourcesPath, 'sounds')
+  : path.join(__dirname, 'assets', 'sounds');
+const DEFAULT_RINGTONE_PATH = path.join(SOUNDS_SRC, 'ringtone-default.mp3');
 
 /**
  * Launcher ile gelen kendi modlarimizi (sunucu kilidi) mods klasorune kopyalar.
