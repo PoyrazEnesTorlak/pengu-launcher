@@ -56,27 +56,14 @@ jobs:
           $orgId = '${{ env.SIGNPATH_ORG_ID }}'
           $headers = @{ Authorization = "Bearer $env:SIGNPATH_API_TOKEN" }
 
-          Add-Type -AssemblyName System.Net.Http
-          $client = New-Object System.Net.Http.HttpClient
-          $client.Timeout = [TimeSpan]::FromMinutes(5)
-          $client.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", $env:SIGNPATH_API_TOKEN)
-
-          $content = New-Object System.Net.Http.MultipartFormDataContent
-          $content.Add((New-Object System.Net.Http.StringContent('${{ env.SIGNPATH_PROJECT_SLUG }}')), "projectSlug")
-          $content.Add((New-Object System.Net.Http.StringContent("initial")), "artifactConfigurationSlug")
-          $content.Add((New-Object System.Net.Http.StringContent('${{ env.SIGNPATH_POLICY_SLUG }}')), "signingPolicySlug")
-          $content.Add((New-Object System.Net.Http.StringContent("GitHub Actions run ${{ github.run_id }}")), "description")
-
-          $fs = [System.IO.File]::OpenRead("unsigned.zip")
-          $fileContent = New-Object System.Net.Http.StreamContent($fs)
-          $fileContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("application/zip")
-          $content.Add($fileContent, "artifact", "unsigned.zip")
-
-          $resp = $client.PostAsync("https://app.signpath.io/API/v1/$orgId/SigningRequests/SubmitWithArtifact", $content).GetAwaiter().GetResult()
-          $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-          $fs.Close()
-          if (-not $resp.IsSuccessStatusCode) { Write-Error "Imza istegi gonderilemedi: $($resp.StatusCode) $body" }
-          $reqObj = $body | ConvertFrom-Json
+          $form = @{
+            projectSlug = '${{ env.SIGNPATH_PROJECT_SLUG }}'
+            artifactConfigurationSlug = "initial"
+            signingPolicySlug = '${{ env.SIGNPATH_POLICY_SLUG }}'
+            description = "GitHub Actions run ${{ github.run_id }}"
+            artifact = Get-Item "unsigned.zip"
+          }
+          $reqObj = Invoke-RestMethod -Uri "https://app.signpath.io/API/v1/$orgId/SigningRequests/SubmitWithArtifact" -Method Post -Headers $headers -Form $form
           $reqId = $reqObj.signingRequestId
           Write-Output "Signing request ID: $reqId"
 
