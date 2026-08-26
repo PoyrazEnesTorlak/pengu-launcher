@@ -963,8 +963,27 @@ if (process.type === 'renderer') {
       $('loginNick').focus();
     };
 
-    $('minMem').onchange = (e) => ipcRenderer.invoke('settings:save', { minMemory: e.target.value });
-    $('maxMem').onchange = (e) => ipcRenderer.invoke('settings:save', { maxMemory: e.target.value });
+    const ramGb = (v) => parseInt(v, 10);
+    $('minMem').onchange = (e) => {
+      let min = e.target.value;
+      if (ramGb(min) > ramGb($('maxMem').value)) {
+        $('maxMem').value = min;
+        settings.maxMemory = min;
+        ipcRenderer.invoke('settings:save', { minMemory: min, maxMemory: min });
+        return;
+      }
+      ipcRenderer.invoke('settings:save', { minMemory: min });
+    };
+    $('maxMem').onchange = (e) => {
+      let max = e.target.value;
+      if (ramGb(max) < ramGb($('minMem').value)) {
+        $('minMem').value = max;
+        settings.minMemory = max;
+        ipcRenderer.invoke('settings:save', { minMemory: max, maxMemory: max });
+        return;
+      }
+      ipcRenderer.invoke('settings:save', { maxMemory: max });
+    };
     $('keepOpen').onchange = (e) => {
       settings.keepOpen = e.target.checked;
       ipcRenderer.invoke('settings:save', { keepOpen: e.target.checked });
@@ -3345,11 +3364,18 @@ ipcMain.handle('game:launch', async () => {
   launching = true;
   try {
     const mc = CONFIG.minecraft;
+    // Baslangic heap boyutu (Xms) maksimumdan (Xmx) buyuk olursa JVM aciliskan
+    // "kod 1" ile cakiliyor. Eski/bozuk settings.json'lardan gelebilecek bu
+    // durumu burada da guvenceye aliyoruz (arayuzdeki dropdown'lar zaten
+    // birbirini kilitliyor, ama bu son bir savunma hatti).
+    let ramMin = settings.minMemory;
+    let ramMax = settings.maxMemory;
+    if (parseInt(ramMin, 10) > parseInt(ramMax, 10)) [ramMin, ramMax] = [ramMax, ramMin];
     const opts = {
       authorization,
       root: GAME_DIR,
       version: { number: mc.version, type: mc.type || 'release' },
-      memory: { min: settings.minMemory, max: settings.maxMemory },
+      memory: { min: ramMin, max: ramMax },
       quickPlay: CONFIG.server?.ip
         ? { type: 'multiplayer', identifier: `${CONFIG.server.ip}:${CONFIG.server.port || 25565}` }
         : undefined,
