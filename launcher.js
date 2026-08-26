@@ -320,6 +320,7 @@ if (process.type === 'renderer') {
           <label>Maksimum RAM</label><select id="maxMem"></select>
           <label class="check"><input type="checkbox" id="keepOpen" /> <span>Oyun açılınca launcher açık kalsın</span></label>
           <label class="check"><input type="checkbox" id="rememberSet" /> <span>Beni hatırla</span></label>
+          <label class="check"><input type="checkbox" id="autoStartSet" /> <span>Bilgisayar açılınca launcher arka planda otomatik başlasın</span></label>
           <button id="btnOpenGame" class="btn small ghost">Oyun klasörünü aç</button>
 
           <label style="margin-top:14px">Arama Zil Sesi</label>
@@ -435,6 +436,7 @@ if (process.type === 'renderer') {
     </div>
 
     <div class="call-bar hidden" id="callBar">
+      <img id="callPeerAvatar" class="call-avatar" alt="" />
       <div class="call-info"><span id="callPeerName">-</span><span class="call-state" id="callState">Bağlanıyor...</span></div>
       <div class="call-actions">
         <button id="btnCallMute" class="btn small ghost">Sustur</button>
@@ -445,7 +447,10 @@ if (process.type === 'renderer') {
     </div>
     <audio id="ringtoneAudio" loop></audio>
     <div class="call-toast hidden" id="callToast">
-      <div id="callToastText">Gelen arama...</div>
+      <div class="call-toast-row">
+        <img id="callToastAvatar" class="call-avatar" alt="" />
+        <div id="callToastText">Gelen arama...</div>
+      </div>
       <div class="call-toast-actions">
         <button id="btnCallAccept" class="btn small primary">Kabul et</button>
         <button id="btnCallReject" class="btn small danger">Reddet</button>
@@ -897,6 +902,7 @@ if (process.type === 'renderer') {
     $('maxMem').value = settings.maxMemory;
     $('keepOpen').checked = !!settings.keepOpen;
     $('rememberSet').checked = !!settings.remember;
+    $('autoStartSet').checked = !!settings.autoStart;
     updateRingtoneStatus();
     renderAccount();
     refreshServerStatus();
@@ -966,6 +972,10 @@ if (process.type === 'renderer') {
     $('rememberSet').onchange = (e) => {
       settings.remember = e.target.checked;
       ipcRenderer.invoke('settings:save', { remember: e.target.checked });
+    };
+    $('autoStartSet').onchange = (e) => {
+      settings.autoStart = e.target.checked;
+      ipcRenderer.invoke('settings:save', { autoStart: e.target.checked });
     };
     $('btnSite').onclick = () => ipcRenderer.invoke('open:site');
 
@@ -1680,9 +1690,13 @@ if (process.type === 'renderer') {
     input.value = '';
   }
 
+  /* getUserMedia cozulene kadar fCall henuz atanmadigi icin, o araliktaki
+     ikinci/ucuncu tiklamalari da bu bayrak engelliyor (yoksa ust uste
+     birden fazla arama/kabul akisi baslayip "takiliyormus" hissi veriyordu). */
+  let fCallBusy = false;
   function fUpdateCallButtons() {
     const f = fFriends.find((x) => x.username === (fActivePeer || fSelectedPeer));
-    const disabled = !f || !f.online || !!fCall;
+    const disabled = !f || !f.online || !!fCall || fCallBusy;
     const voiceBtn = $('btnVoiceCall');
     const profileBtn = $('btnProfileCall');
     if (voiceBtn) voiceBtn.disabled = disabled;
@@ -1691,10 +1705,14 @@ if (process.type === 'renderer') {
 
   /* ---- sesli gorusme: WebRTC, sinyallesme Socket.IO uzerinden, STUN disinda
    *      TURN sunucusu yok (bkz. friends-server/README.md sinirlamalar). ---- */
+  /* Kucuk yuz avatari icin mc-heads yeterli (skin tam govde degil ama
+     arama sirasinda kimin aradigini gormek icin bu kadari yeterli ve hizli). */
+  const fAvatarUrl = (username) => `https://mc-heads.net/avatar/${encodeURIComponent(username)}/64`;
   function fShowCallBar(peer, state) {
     $('callBar').classList.remove('hidden');
     $('callPeerName').textContent = peer;
     $('callState').textContent = state;
+    $('callPeerAvatar').src = fAvatarUrl(peer);
   }
   function fHideCallBar() { $('callBar').classList.add('hidden'); }
   function fResetCallControls() {
@@ -1702,7 +1720,11 @@ if (process.type === 'renderer') {
     $('btnCallMute').textContent = 'Sustur';
     $('btnCallDeafen').textContent = 'Sağırlaştır';
   }
-  function fShowToast(text) { $('callToastText').textContent = text; $('callToast').classList.remove('hidden'); }
+  function fShowToast(text, peer) {
+    $('callToastText').textContent = text;
+    if (peer) $('callToastAvatar').src = fAvatarUrl(peer);
+    $('callToast').classList.remove('hidden');
+  }
   function fHideToast() { $('callToast').classList.add('hidden'); }
 
   function fNewPeerConnection(peer) {
@@ -1723,46 +1745,60 @@ if (process.type === 'renderer') {
   }
 
   async function fStartCall(peer) {
-    if (fCall || !fSocket) return;
-    let localStream;
-    try {
-      localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch {
-      fSetAddStatus('Mikrofona erişilemedi.', true);
-      return;
-    }
-    fResetCallControls();
-    const pc = fNewPeerConnection(peer);
-    localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
-    fCall = { peer, pc, localStream, state: 'calling', iceQueue: [] };
-    fShowCallBar(peer, 'Aranıyor...');
+    if (fCall || !fSocket || fCallBusy) return;
+    fCallBusy = true;
     fUpdateCallButtons();
+    try {
+      let localStream;
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch {
+        fSetAddStatus('Mikrofona erişilemedi.', true);
+        return;
+      }
+      if (fCall) { localStream.getTracks().forEach((t) => t.stop()); return; } // bu arada baska bir arama baslamis
+      fResetCallControls();
+      const pc = fNewPeerConnection(peer);
+      localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
+      fCall = { peer, pc, localStream, state: 'calling', iceQueue: [] };
+      fShowCallBar(peer, 'Aranıyor...');
 
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    fSocket.emit('call:offer', { to: peer, sdp: pc.localDescription });
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      fSocket.emit('call:offer', { to: peer, sdp: pc.localDescription });
+    } finally {
+      fCallBusy = false;
+      fUpdateCallButtons();
+    }
   }
 
   function fOnCallOffer({ from, sdp } = {}) {
     if (!from || !sdp) return;
     if (fCall) { fSocket.emit('call:end', { to: from }); return; } // ayni anda tek gorusme destekleniyor
     fCall = { peer: from, pc: null, localStream: null, state: 'ringing', iceQueue: [], offerSdp: sdp };
-    fShowToast(`${from} sesli arıyor...`);
+    fShowToast(`${from} sesli arıyor...`, from);
     ringtoneStart();
     ipcRenderer.send('win:bringToFront');
   }
 
   async function fAcceptCall() {
-    if (!fCall || fCall.pc) return;
+    if (!fCall || fCall.pc || fCallBusy) return;
+    fCallBusy = true;
+    if ($('btnCallAccept')) $('btnCallAccept').disabled = true;
     const { peer, offerSdp } = fCall;
     let localStream;
     try {
       localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch {
       fSetAddStatus('Mikrofona erişilemedi.', true);
+      fCallBusy = false;
+      if ($('btnCallAccept')) $('btnCallAccept').disabled = false;
       fEndCall(true);
       return;
     }
+    if (!fCall) { localStream.getTracks().forEach((t) => t.stop()); fCallBusy = false; return; } // bu arada arama sonlandi
+    fCallBusy = false;
+    if ($('btnCallAccept')) $('btnCallAccept').disabled = false;
     fHideToast();
     ringtoneStop();
     fResetCallControls();
@@ -1784,6 +1820,8 @@ if (process.type === 'renderer') {
     if (!fCall) return;
     if (fSocket) fSocket.emit('call:end', { to: fCall.peer });
     fCall = null;
+    fCallBusy = false;
+    if ($('btnCallAccept')) $('btnCallAccept').disabled = false;
     fHideToast();
     ringtoneStop();
   }
@@ -1819,6 +1857,8 @@ if (process.type === 'renderer') {
     if (fCall.pc) fCall.pc.close();
     if (fCall.localStream) fCall.localStream.getTracks().forEach((t) => t.stop());
     fCall = null;
+    fCallBusy = false;
+    if ($('btnCallAccept')) $('btnCallAccept').disabled = false;
     fHideCallBar();
     fHideToast();
     ringtoneStop();
@@ -2031,6 +2071,9 @@ const DEFAULTS = {
   maxMemory: CONFIG.memory.max,
   keepOpen: false,
   remember: false,
+  // Bilgisayar acilinca launcher tepside (gizli) otomatik baslasin mi.
+  // Arkadaslardan gelen aramalari kacirmamak icin varsayilan olarak acik.
+  autoStart: true,
   // Gelen arama zil sesi icin ozel dosya yolu. null ise varsayilan
   // (assets/sounds/ringtone-default.mp3) kullanilir.
   ringtonePath: null,
@@ -2412,6 +2455,11 @@ main{flex:1;min-width:0;overflow:hidden}
 }
 .call-toast-actions{display:flex;gap:8px}
 .call-toast-actions .btn{flex:1;padding:8px 10px;font-size:12px}
+.call-toast-row{display:flex;align-items:center;gap:10px}
+.call-avatar{
+  width:36px;height:36px;border-radius:9px;image-rendering:pixelated;
+  background:var(--bg-3);border:1px solid rgba(255,255,255,.1);flex-shrink:0;object-fit:cover
+}
 
 /* ---- kontrol paneli ---- */
 .admin-panel{flex:1;min-height:0;display:flex;flex-direction:column;gap:12px;overflow-y:auto}
@@ -2455,6 +2503,21 @@ function writeUI() {
 
 let tray = null;
 let isQuitting = false;
+/* Windows baslangicinda "--autostart" argumaniyla acilirsak, arkadaslarin
+   aramasini kacirmamak icin baglantiyi kuruyoruz ama pencereyi tepsiye
+   gizli baslatiyoruz; kullanici tepsi ikonuna tiklayana kadar gorunmez. */
+const AUTOSTARTED = process.argv.includes('--autostart');
+
+/* Ayarlardaki autoStart tercihini Windows'un "Baslangic" kayitlarina
+   yansitir (Elektron'un yerlesik API'si, ek bagimlilik gerekmiyor). */
+function syncAutoStart() {
+  if (!app.isPackaged) return; // gelistirme ortaminda electron.exe'yi baslangica eklemenin anlami yok
+  app.setLoginItemSettings({
+    openAtLogin: !!settings.autoStart,
+    path: process.execPath,
+    args: ['--autostart']
+  });
+}
 
 function createWindow() {
   win = new BrowserWindow({
@@ -2464,7 +2527,7 @@ function createWindow() {
     webPreferences: { nodeIntegration: true, contextIsolation: false }
   });
   win.loadFile(UI_PATH);
-  win.once('ready-to-show', () => win.show());
+  if (!AUTOSTARTED) win.once('ready-to-show', () => win.show());
 
   // Pencere kapatilinca uygulamadan tamamen cikmak yerine sistem tepsisine
   // kucult: arkadaslik baglantisi (sohbet/arama) arka planda surmeye devam
@@ -2494,6 +2557,7 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
     callback(permission === 'media');
   });
+  syncAutoStart();
   writeUI();
   createWindow();
   createTray();
@@ -2519,6 +2583,7 @@ ipcMain.handle('bootstrap', arayuzeUygun);
 ipcMain.handle('settings:save', (_e, partial) => {
   settings = { ...settings, ...partial };
   saveSettings();
+  if ('autoStart' in partial) syncAutoStart();
   return arayuzeUygun();
 });
 /* Siteyi launcher icinde degil, oyuncunun varsayilan tarayicisinda aciyoruz. */
