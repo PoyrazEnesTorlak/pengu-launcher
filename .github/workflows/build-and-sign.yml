@@ -34,8 +34,12 @@ jobs:
       - run: npm ci
       - run: npm run build -- --publish=never
 
-      - name: Imzasiz exe'yi arsivle
-        run: Compress-Archive -Path "dist\win-unpacked\*" -DestinationPath "unsigned.zip"
+      - name: Kurulum dosyasini (Setup.exe) arsivle
+        run: |
+          $setupExe = Get-ChildItem "dist\Pengu-Launcher-Setup-*.exe" | Select-Object -First 1
+          Copy-Item $setupExe.FullName -Destination "installer.exe"
+          Compress-Archive -Path "installer.exe" -DestinationPath "unsigned.zip"
+          Write-Output "SETUP_FILENAME=$($setupExe.Name)" >> $env:GITHUB_ENV
         shell: pwsh
 
       - uses: actions/upload-artifact@v4
@@ -58,7 +62,7 @@ jobs:
 
           $form = @{
             projectSlug = '${{ env.SIGNPATH_PROJECT_SLUG }}'
-            artifactConfigurationSlug = "initial"
+            artifactConfigurationSlug = "installer"
             signingPolicySlug = '${{ env.SIGNPATH_POLICY_SLUG }}'
             description = "GitHub Actions run ${{ github.run_id }}"
             artifact = Get-Item "unsigned.zip"
@@ -79,9 +83,11 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path signed | Out-Null
           Invoke-WebRequest -Uri "https://app.signpath.io/API/v1/$orgId/SigningRequests/$reqId/SignedArtifact" -Headers $headers -OutFile "signed\signed.zip"
+          Expand-Archive -Path "signed\signed.zip" -DestinationPath "signed\extracted"
+          Copy-Item "signed\extracted\installer.exe" -Destination "signed\$env:SETUP_FILENAME"
 
-      - name: Imzali dosyayi yayinla
+      - name: Imzali kurulum dosyasini yayinla
         uses: actions/upload-artifact@v4
         with:
           name: Pengu-Launcher-signed
-          path: signed/**
+          path: signed/*.exe
