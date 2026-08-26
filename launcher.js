@@ -1727,6 +1727,13 @@ if (process.type === 'renderer') {
   }
   function fHideToast() { $('callToast').classList.add('hidden'); }
 
+  /* Karsi taraf ne cevap verir ne reddederse zil sesi sonsuza kadar
+     calmasin diye bir sure sonra otomatik kapatiyoruz. */
+  const CALL_RING_TIMEOUT_MS = 45000;
+  function fClearCallTimeout() {
+    if (fCall && fCall.timeoutId) { clearTimeout(fCall.timeoutId); fCall.timeoutId = null; }
+  }
+
   function fNewPeerConnection(peer) {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     pc.onicecandidate = (e) => {
@@ -1738,7 +1745,11 @@ if (process.type === 'renderer') {
     };
     pc.onconnectionstatechange = () => {
       if (!fCall) return;
-      if (pc.connectionState === 'connected') { fCall.state = 'in-call'; fShowCallBar(fCall.peer, 'Görüşmede'); }
+      if (pc.connectionState === 'connected') {
+        fClearCallTimeout();
+        fCall.state = 'in-call';
+        fShowCallBar(fCall.peer, 'Görüşmede');
+      }
       if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) fEndCall(true);
     };
     return pc;
@@ -1760,8 +1771,14 @@ if (process.type === 'renderer') {
       fResetCallControls();
       const pc = fNewPeerConnection(peer);
       localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
-      fCall = { peer, pc, localStream, state: 'calling', iceQueue: [] };
+      fCall = { peer, pc, localStream, state: 'calling', iceQueue: [], timeoutId: null };
       fShowCallBar(peer, 'Aranıyor...');
+      fCall.timeoutId = setTimeout(() => {
+        if (fCall && fCall.state === 'calling') {
+          fSetAddStatus('Karşı taraf cevap vermedi.', true);
+          fEndCall(true);
+        }
+      }, CALL_RING_TIMEOUT_MS);
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -1775,10 +1792,13 @@ if (process.type === 'renderer') {
   function fOnCallOffer({ from, sdp } = {}) {
     if (!from || !sdp) return;
     if (fCall) { fSocket.emit('call:end', { to: from }); return; } // ayni anda tek gorusme destekleniyor
-    fCall = { peer: from, pc: null, localStream: null, state: 'ringing', iceQueue: [], offerSdp: sdp };
+    fCall = { peer: from, pc: null, localStream: null, state: 'ringing', iceQueue: [], offerSdp: sdp, timeoutId: null };
     fShowToast(`${from} sesli arıyor...`, from);
     ringtoneStart();
     ipcRenderer.send('win:bringToFront');
+    fCall.timeoutId = setTimeout(() => {
+      if (fCall && fCall.state === 'ringing') fRejectCall();
+    }, CALL_RING_TIMEOUT_MS);
   }
 
   async function fAcceptCall() {
@@ -1799,6 +1819,7 @@ if (process.type === 'renderer') {
     if (!fCall) { localStream.getTracks().forEach((t) => t.stop()); fCallBusy = false; return; } // bu arada arama sonlandi
     fCallBusy = false;
     if ($('btnCallAccept')) $('btnCallAccept').disabled = false;
+    fClearCallTimeout();
     fHideToast();
     ringtoneStop();
     fResetCallControls();
@@ -1819,6 +1840,7 @@ if (process.type === 'renderer') {
   function fRejectCall() {
     if (!fCall) return;
     if (fSocket) fSocket.emit('call:end', { to: fCall.peer });
+    fClearCallTimeout();
     fCall = null;
     fCallBusy = false;
     if ($('btnCallAccept')) $('btnCallAccept').disabled = false;
@@ -1856,6 +1878,7 @@ if (process.type === 'renderer') {
     if (notifyPeer && fSocket) fSocket.emit('call:end', { to: fCall.peer });
     if (fCall.pc) fCall.pc.close();
     if (fCall.localStream) fCall.localStream.getTracks().forEach((t) => t.stop());
+    fClearCallTimeout();
     fCall = null;
     fCallBusy = false;
     if ($('btnCallAccept')) $('btnCallAccept').disabled = false;
